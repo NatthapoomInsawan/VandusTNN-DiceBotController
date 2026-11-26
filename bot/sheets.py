@@ -45,7 +45,9 @@ from bot.models import (
     FINAL_SUM_SHEET,
     PLAYER_SKILL_SHEET,
     WEAPON_INFO_SHEET,
+    SKILL_INFO_SHEET,
     Character,
+    SkillOption,
     WeaponOption,
     parse_whole_number,
 )
@@ -54,6 +56,7 @@ __all__ = [
     "FINAL_SUM_SHEET",
     "PLAYER_SKILL_SHEET",
     "WEAPON_INFO_SHEET",
+    "SKILL_INFO_SHEET",
     "AttackData",
     "SheetTable",
     "SheetsClient",
@@ -78,6 +81,7 @@ REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
     FINAL_SUM_SHEET: ("Discord ID", "ID", "Name"),
     PLAYER_SKILL_SHEET: ("ID",),
     WEAPON_INFO_SHEET: ("Weapon Name", "Skill", "Attribute"),
+    SKILL_INFO_SHEET: ("Skill Name", "Attribute")
 }
 
 # Columns in "Player Skill" that are never skill columns.
@@ -123,6 +127,13 @@ class AttackData:
     player_skill: SheetTable
     weapons: list[WeaponOption]
 
+@dataclass(frozen=True)
+class SkillData:
+    """Everything /skill needs, read in a single request."""
+
+    final_sum: SheetTable
+    player_skill: SheetTable
+    skills: list[SkillOption]
 
 # ---- parsing (pure functions, no network) ----------------------------------
 
@@ -145,16 +156,16 @@ def find_character(table: SheetTable, discord_username: str) -> Character | None
     return None
 
 
-def require_skill_column(table: SheetTable, skill_name: str, weapon_name: str = "") -> None:
+def require_skill_column(table: SheetTable, skill_name: str, target: str = "", type: str = "unknown") -> None:
     if skill_name not in table.headers:
-        raise SkillNotFoundError(skill_name, weapon_name)
+        raise SkillNotFoundError(skill_name, target, type)
 
 
 def lookup_skill_value(table: SheetTable, character: Character, skill_name: str) -> int:
     """The character's value in a 'Player Skill' column. A blank cell means
     the character never trained the skill and counts as 0; any other
     non-whole-number content is an error."""
-    require_skill_column(table, skill_name)
+    require_skill_column(table, skill_name, character.name, type="Player Skill")
     for row in table.rows:
         if str(row.get("ID", "")).strip() == character.char_id:
             raw = row.get(skill_name, "")
@@ -210,6 +221,25 @@ def parse_weapons(table: SheetTable) -> list[WeaponOption]:
             )
     return weapons
 
+def parse_skills(table: SheetTable) -> list[SkillOption]:
+    skills: list[SkillOption] = []
+    for row in table.rows:
+        name = str(row.get("Skill Name", "")).strip()
+        attribute = str(row.get("Attribute", "")).strip()
+
+        if not name or not attribute:
+            continue
+
+        skills.append(
+            SkillOption(
+                display_name=name,
+                base_name=name,
+                skill=name,
+                attribute=attribute,
+            )
+        )
+
+    return skills
 
 # ---- the client ------------------------------------------------------------
 
@@ -267,6 +297,17 @@ class SheetsClient:
             final_sum=tables[FINAL_SUM_SHEET],
             player_skill=tables[PLAYER_SKILL_SHEET],
             weapons=parse_weapons(tables[WEAPON_INFO_SHEET]),
+        )
+
+    def fetch_skills(self) -> list[SkillOption]:
+        return parse_skills(self.fetch_tables([SKILL_INFO_SHEET])[SKILL_INFO_SHEET])
+
+    def load_skill_data(self) -> SkillData:
+        tables = self.fetch_tables([FINAL_SUM_SHEET, PLAYER_SKILL_SHEET, SKILL_INFO_SHEET])
+        return SkillData(
+            final_sum=tables[FINAL_SUM_SHEET],
+            player_skill=tables[PLAYER_SKILL_SHEET],
+            skills=parse_skills(tables[SKILL_INFO_SHEET]),
         )
 
     def fetch_tables(self, tabs: Sequence[str]) -> dict[str, SheetTable]:

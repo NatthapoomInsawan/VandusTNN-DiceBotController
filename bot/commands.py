@@ -29,23 +29,27 @@ from bot.errors import (
     InvalidDiceCountRangeError,
     InvalidDiceNotationError,
     InvalidDieSizeError,
+    InvalidSkillAttributeError,
     InvalidWeaponAttributeError,
     SheetsTimeoutError,
+    SkillNotFoundError,
     TooManyDiceError,
     UNEXPECTED_ERROR_CODE,
     WeaponNotFoundError,
 )
-from bot.models import ATTRIBUTE_NAMES, WeaponOption, normalize_attribute
+from bot.models import ATTRIBUTE_NAMES, SkillOption, WeaponOption, normalize_attribute
 from bot.reporting import (
     CommandContext,
     format_attack_success,
     format_error_log,
     format_reply_failure,
     format_roll_success,
+    format_skill_success,
     format_user_error,
     format_warning,
 )
 from bot.sheets import SheetsClient, find_character, lookup_skill_value, require_skill_column
+from bot.skill_cache import SkillCache
 from bot.weapon_cache import WeaponCache
 
 logger = logging.getLogger(__name__)
@@ -144,6 +148,7 @@ class DiceCog(commands.Cog):
         sheets_client: SheetsClient,
         *,
         weapon_cache: WeaponCache | None = None,
+        skill_cache: SkillCache | None = None,
         sheets_timeout: float = SHEETS_TIMEOUT_SECONDS,
         autocomplete_timeout: float = AUTOCOMPLETE_TIMEOUT_SECONDS,
         clock: Callable[[], float] = time.monotonic,
@@ -151,10 +156,12 @@ class DiceCog(commands.Cog):
         self.bot = bot
         self.sheets = sheets_client
         self.weapon_cache = weapon_cache if weapon_cache is not None else WeaponCache(clock=clock)
+        self.skill_cache = skill_cache if skill_cache is not None else SkillCache(clock=clock) 
         self.sheets_timeout = sheets_timeout
         self.autocomplete_timeout = autocomplete_timeout
         self._clock = clock
         self._weapon_refresh_lock = asyncio.Lock()
+        self._skill_refresh_lock = asyncio.Lock()
         self._autocomplete_retry_at = 0.0
 
     # ---- plumbing --------------------------------------------------------
@@ -185,7 +192,7 @@ class DiceCog(commands.Cog):
 
     @app_commands.command(name="roll", description="ทอยลูกเต๋าระบบ SP")
     @app_commands.describe(
-        type="ประเภทการทอย",
+        type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)",
         attribute="สเตตัสที่ใช้ (ไม่ระบุ = ทอย 6d6 ธรรมดา ไม่ต้องมีตัวละคร)",
         dice="สัญกรณ์ลูกเต๋า เช่น 3d6, 2d8, 4d20 (ใช้แทน attribute ไม่ได้พร้อมกัน)",
     )
@@ -193,14 +200,14 @@ class DiceCog(commands.Cog):
     async def roll(
         self,
         interaction: discord.Interaction,
-        type: app_commands.Choice[str],
+        type: str = "normal",
         attribute: app_commands.Choice[str] | None = None,
         dice: str | None = None,
     ):
         attribute_name = attribute.value if attribute is not None else None
         ctx = CommandContext("/roll", interaction.user.name)
-        ctx.add(attr=attribute_name, type=type.value, notation=dice)
-        await self._run_command(interaction, ctx, self._roll(interaction, ctx, type.value, attribute_name, dice))
+        ctx.add(attr=attribute_name, type=type, notation=dice)
+        await self._run_command(interaction, ctx, self._roll(interaction, ctx, type, attribute_name, dice))
 
     async def _roll(
         self,
@@ -246,17 +253,17 @@ class DiceCog(commands.Cog):
     # ---- /attack -----------------------------------------------------------
 
     @app_commands.command(name="attack", description="โจมตีด้วยอาวุธ")
-    @app_commands.describe(weapon="เลือกอาวุธ", type="ประเภทการทอย")
+    @app_commands.describe(weapon="เลือกอาวุธ", type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)")
     @app_commands.choices(type=ROLL_TYPE_CHOICES)
     async def attack(
         self,
         interaction: discord.Interaction,
         weapon: str,
-        type: app_commands.Choice[str],
+        type: str = "normal"
     ):
         ctx = CommandContext("/attack", interaction.user.name)
-        ctx.add(weapon=weapon, type=type.value)
-        await self._run_command(interaction, ctx, self._attack(interaction, ctx, weapon, type.value))
+        ctx.add(weapon=weapon, type=type)
+        await self._run_command(interaction, ctx, self._attack(interaction, ctx, weapon, type))
 
     async def _attack(
         self,
@@ -354,6 +361,136 @@ class DiceCog(commands.Cog):
                 return stale
             self.weapon_cache.store(weapons)
             return weapons
+
+
+# ---- /skill -----------------------------------------------------------
+
+    @app_commands.command(name="skill", description="ใช้ทักษะตัวละคร")
+    @app_commands.describe(skill="เลือกทักษะ", type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)", override_attribute="สเตตัสที่ใช้แทนทักษะ (ไม่ระบุ = ใช้สเตตัสตามทักษะ)")
+    @app_commands.choices(type=ROLL_TYPE_CHOICES)
+    async def skill(
+        self,
+        interaction: discord.Interaction,
+        skill: str,
+        type: str = "normal",
+        override_attribute: str = None,
+    ):
+        ctx = CommandContext("/skill", interaction.user.name)
+        ctx.add(skill=skill, type=type, override_attribute=override_attribute)
+        await self._run_command(interaction, ctx, self._skill(interaction, ctx, skill, type, override_attribute))
+
+    async def _skill(
+        self,
+        interaction: discord.Interaction,
+        ctx: CommandContext,
+        skill_name: str,
+        roll_type: str,
+        override_attribute: str | None = None,
+    ) -> None:
+        await interaction.response.defer()
+
+        # One request for all three tabs; it also refreshes the weapon cache.
+        data = await self._call_sheets(self.sheets.load_skill_data)
+        # self.weapon_cache.store(data.skills)
+
+        skill = next((s for s in data.skills if s.display_name.lower() == skill_name.lower()), None)
+        if skill is None:
+            raise SkillNotFoundError(skill_name, skill_name, type="Skill Info")
+        ctx.add(skill=skill.display_name, type=roll_type)
+
+        # Skill setup problems first: they fail for every player alike.
+        attribute = override_attribute if override_attribute is not None else normalize_attribute(skill.attribute)
+        if attribute is None:
+            raise InvalidSkillAttributeError(skill.display_name, skill.attribute)
+        require_skill_column(data.player_skill, skill.skill, type="Player Skill")
+
+        character = find_character(data.final_sum, ctx.user)
+        if character is None:
+            raise CharacterNotFoundError(ctx.user)
+        ctx.add(char=character.char_id, name=character.name)
+
+        attribute_value = character.attribute_value(attribute)
+        skill_value = lookup_skill_value(data.player_skill, character, skill.skill)
+        num_dice = attribute_value + skill_value
+        ctx.add(dice=f"{num_dice}d6")
+        check_dice_count(num_dice)
+
+        rolls, sp = dice_module.roll_dice(num_dice, roll_type)
+        roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls)
+        override_text = f" (override)" if override_attribute is not None else ""
+        breakdown = f"{skill.skill} {skill_value} + {attribute.upper()} {attribute_value} {override_text} = {num_dice}d6"
+        message = (
+            f"{character.name} use {skill.display_name}\n"
+            f"{breakdown}\n"
+            f"{roll_line}\n"
+            f"SP: {sp}"
+        )
+        await interaction.followup.send(message)
+        logger.info(
+            format_skill_success(
+                ctx.user,
+                char_name=character.name,
+                skill=skill.display_name,
+                num_dice=num_dice,
+                roll_type=roll_type,
+                sp=sp,
+            )
+        )
+
+    @skill.autocomplete("skill")
+    async def skill_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        try:
+            skills = await self._skills_for_autocomplete(interaction.user.name)
+            current_lower = current.lower()
+            matches = [s for s in skills if current_lower in s.display_name.lower()]
+            return [app_commands.Choice(name=s.display_name, value=s.display_name) for s in matches[:25]]
+        except Exception as error:
+            ctx = CommandContext("/skill autocomplete", getattr(interaction.user, "name", None))
+            logger.warning(format_warning(ctx, error, "returned no suggestions"))
+            return []
+    
+    async def _skills_for_autocomplete(self, username: str) -> list[SkillOption]:
+            cached = self.skill_cache.fresh()
+            if cached is not None:
+                return cached
+            if self._clock() < self._autocomplete_retry_at:
+                return self.skill_cache.stale() or []
+            # One refresh at a time; keystrokes that arrive meanwhile wait for it.
+            async with self._skill_refresh_lock:
+                cached = self.skill_cache.fresh()
+                if cached is not None:
+                    return cached
+                try:
+                    skills = await self._call_sheets(self.sheets.fetch_skills, timeout=self.autocomplete_timeout)
+                except Exception as error:
+                    self._autocomplete_retry_at = self._clock() + AUTOCOMPLETE_RETRY_SECONDS
+                    stale = self.skill_cache.stale() or []
+                    logger.warning(
+                        format_warning(
+                            CommandContext("/skill autocomplete", username),
+                            error,
+                            f"showing {len(stale)} cached skills; next sheet try in {AUTOCOMPLETE_RETRY_SECONDS:g} s",
+                        )
+                    )
+                    return stale
+                self.skill_cache.store(skills)
+                return skills
+
+    @skill.autocomplete("override_attribute")
+    async def attribute_autocomplete(
+            self, interaction: discord.Interaction, current: str
+            ) -> list[app_commands.Choice[str]]:
+                try:
+                    attributes = [app_commands.Choice(name=a, value=a) for a in ATTRIBUTE_NAMES]
+                    current_lower = current.lower()
+                    matches = [a for a in attributes if current_lower in a.value.lower()]
+                    return [app_commands.Choice(name=s.value, value=s.value) for s in matches[:25]]
+                except Exception as error:
+                    ctx = CommandContext("/skill autocomplete", getattr(interaction.user, "name", None))
+                    logger.warning(format_warning(ctx, error, "returned no suggestions"))
+                    return []
 
 
 async def setup_commands(bot: commands.Bot, sheets_client: SheetsClient) -> DiceCog:

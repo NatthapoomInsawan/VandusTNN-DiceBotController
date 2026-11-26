@@ -14,6 +14,7 @@ ATTRIBUTE_NAMES = ("STR", "CON", "DEX", "INT", "WIS")
 FINAL_SUM_SHEET = "Final Sum"
 PLAYER_SKILL_SHEET = "Player Skill"
 WEAPON_INFO_SHEET = "Weapon Info"
+SKILL_INFO_SHEET = "Skill Info"
 
 _WHOLE_NUMBER_WITH_ZERO_DECIMALS = re.compile(r"[+-]?\d+\.0+")
 
@@ -78,5 +79,14 @@ class WeaponOption:
     display_name: str  # what's shown/selected in autocomplete, e.g. "Knife (ขว้าง)"
     base_name: str  # original "Weapon Name" cell value, e.g. "Knife"
     code: str
+    skill: str
+    attribute: str
+
+@dataclass(frozen=True)
+class SkillOption:
+    """A single selectable skill entry."""
+
+    display_name: str # what's shown/selected in autocomplete, e.g. "Swordmanship (ดาบ)"
+    base_name: str  # original "Skill Name" cell value, e.g. "Swordmanship"
     skill: str
     attribute: str

@@ -208,12 +208,12 @@ class TooManyDiceError(BotUserError):
 class SkillNotFoundError(BotUserError):
     code = "E301"
 
-    def __init__(self, skill_name: str, weapon_name: str = ""):
-        weapon_part = f"อาวุธ \"{weapon_name}\" ใช้สกิล" if weapon_name else "สกิล"
+    def __init__(self, skill_name: str, target: str = "", type: str = "unknown"):
+        target_part = f"\"{target}\" ใช้สกิล" if target else "สกิล"
         super().__init__(
-            f"{weapon_part} \"{skill_name}\" แต่ไม่มีคอลัมน์ชื่อนี้ในแท็บ \"Player Skill\"\n"
-            "กรุณาแจ้ง GM ให้ตรวจสอบชื่อสกิลของอาวุธนี้ในแท็บ \"Weapon Info\"",
-            "the weapon's skill is not a column in 'Player Skill'",
+            f"{target_part} \"{skill_name}\" แต่ไม่มีคอลัมน์ชื่อนี้ในแท็บ \"Player Skill\"\n"
+            "กรุณาแจ้ง GM ให้เพิ่มคอลัมน์สกิลนี้ในแท็บ \"Player Skill\"",
+            "the target skill is not a column in 'Player Skill'",
             tab="Player Skill",
             column=skill_name,
         )
@@ -229,6 +229,20 @@ class InvalidWeaponAttributeError(BotUserError):
             "กรุณาแจ้ง GM ให้แก้ช่อง Attribute ในแท็บ \"Weapon Info\"",
             "the weapon's Attribute is not one of STR/CON/DEX/INT/WIS",
             tab="Weapon Info",
+            raw=attribute,
+        )
+
+
+class InvalidSkillAttributeError(BotUserError):
+    code = "E303"
+
+    def __init__(self, skill_name: str, attribute: str):
+        super().__init__(
+            f"สกิล \"{skill_name}\" ตั้ง Attribute เป็น \"{attribute}\" "
+            "ซึ่งไม่ใช่ STR/CON/DEX/INT/WIS\n"
+            "กรุณาแจ้ง GM ให้แก้ช่อง Attribute ในแท็บ \"Skill Info\"",
+            "the skill's Attribute is not one of STR/CON/DEX/INT/WIS",
+            tab="Skill Info",
             raw=attribute,
         )
 

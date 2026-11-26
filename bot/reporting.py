@@ -184,6 +184,18 @@ def format_attack_success(
     """e.g. "/attack haconn -> Play C, ดาบใหญ่, 5d6 ADV, SP 4" """
     return redact(f"/attack {user} -> {char_name}, {weapon}, {num_dice}d6 {_label(roll_type)}, SP {sp}")
 
+def format_skill_success(
+    user: str | None,
+    *,
+    char_name: str,
+    skill: str,
+    num_dice: int,
+    roll_type: str,
+    sp: int,
+) -> str:
+    """e.g. "/skill haconn -> Play C, ทักษะ, 5d6 ADV, SP 4" """
+    return redact(f"/skill {user} -> {char_name}, {skill}, {num_dice}d6 {_label(roll_type)}, SP {sp}")
+
 
 def describe_exception(error: BaseException) -> str:
     """ "Type: message" on one line, without repeating the type when the
