@@ -188,56 +188,144 @@ class DiceCog(commands.Cog):
         self.weapon_cache.store(weapons)
         return weapons
 
-    # ---- /roll -------------------------------------------------------------
+    # ---- /dice -------------------------------------------------------------
 
-    @app_commands.command(name="roll", description="ทอยลูกเต๋าระบบ SP")
+    @commands.hybrid_command(name="dice", description="ทอยลูกเต๋าระบบ SP")
     @app_commands.describe(
+        dice="สัญกรณ์ลูกเต๋า เช่น 3d6, 2d8, 4d20",
         type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)",
-        attribute="สเตตัสที่ใช้ (ไม่ระบุ = ทอย 6d6 ธรรมดา ไม่ต้องมีตัวละคร)",
-        dice="สัญกรณ์ลูกเต๋า เช่น 3d6, 2d8, 4d20 (ใช้แทน attribute ไม่ได้พร้อมกัน)",
     )
-    @app_commands.choices(type=ROLL_TYPE_CHOICES, attribute=ATTRIBUTE_CHOICES)
-    async def roll(
+    @app_commands.choices(type=ROLL_TYPE_CHOICES)
+    async def dice(
         self,
-        interaction: discord.Interaction,
-        type: str = "normal",
-        attribute: app_commands.Choice[str] | None = None,
+        interaction: commands.Context,
         dice: str | None = None,
+        type: str = "normal",
+        
     ):
-        attribute_name = attribute.value if attribute is not None else None
-        ctx = CommandContext("/roll", interaction.user.name)
-        ctx.add(attr=attribute_name, type=type, notation=dice)
-        await self._run_command(interaction, ctx, self._roll(interaction, ctx, type, attribute_name, dice))
+        # Safely extract string values (handles both /roll Choice objects and !roll plain strings)
+        type_val = type.value if isinstance(type, app_commands.Choice) else type
 
-    async def _roll(
+        # If triggered via "!roll" (interaction.interaction is None), auto-sort misplaced arguments!
+        if interaction.interaction is None:
+            valid_types = {c.value.lower(): c.value for c in ROLL_TYPE_CHOICES}
+
+            # Gather whatever arguments the user actually typed
+            raw_args = [arg for arg in (dice, type_val) if arg is not None]
+
+            dice = None
+
+            for arg in raw_args:
+                low = arg.lower()
+                if low in valid_types:
+                    type_val = valid_types[low]
+                else:
+                    dice = arg  # Treat anything else (like "3d6") as dice notation
+        ctx = CommandContext("/roll", interaction.author.name)
+        ctx.add(type=type_val, notation=dice)
+        await self._run_command(interaction, ctx, self._dice(interaction, ctx, type_val, dice))
+
+    async def _dice(
         self,
-        interaction: discord.Interaction,
+        interaction: commands.Context,
         ctx: CommandContext,
         roll_type: str,
-        attribute: str | None,
         notation: str | None,
     ) -> None:
         # Input checks need no sheet, so they answer at once (ephemeral)
         # without a defer.
-        if notation is not None and attribute is not None:
-            raise DiceAndAttributeConflictError()
+
         num_dice, faces = 6, 6
         if notation is not None:
             num_dice, faces = parse_dice_notation(notation)
 
-        await interaction.response.defer()
+        await interaction.defer()
 
         character = None
-        if attribute is not None:
-            character = await self._call_sheets(self.sheets.load_character, ctx.user)
-            ctx.add(char=character.char_id, name=character.name)
-            num_dice = character.attribute_value(attribute)
+        
         ctx.add(dice=f"{num_dice}d{faces}")
         check_dice_count(num_dice)
 
         rolls, sp = dice_module.roll_dice(num_dice, roll_type, faces)
         roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls, faces)
-        await interaction.followup.send(f"{roll_line}\nSP: {sp}")
+        await interaction.send(f"{roll_line}\nSP: {sp}")
+        logger.info(
+            format_roll_success(
+                ctx.user,
+                char_name=character.name if character is not None else None,
+                attribute=None,
+                num_dice=num_dice,
+                faces=faces,
+                roll_type=roll_type,
+                sp=sp,
+            )
+        )
+
+    # ---- /attribute -------------------------------------------------------------
+
+    @commands.hybrid_command(name="attribute", description="ทอยค่า attribute ตัวละคร")
+    @app_commands.describe(
+        attribute="attribute ที่ใช้",
+        type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)",
+    )
+    @app_commands.choices(type=ROLL_TYPE_CHOICES, attribute=ATTRIBUTE_CHOICES)
+    async def attribute(
+        self,
+        interaction: commands.Context,
+        attribute: str | None = None,
+        type: str = "normal",
+        
+    ):
+        # Safely extract string values (handles both /roll Choice objects and !roll plain strings)
+        attr_val = attribute.value if isinstance(attribute, app_commands.Choice) else attribute
+        type_val = type.value if isinstance(type, app_commands.Choice) else type
+
+        # If triggered via "!roll" (interaction.interaction is None), auto-sort misplaced arguments!
+        if interaction.interaction is None:
+            valid_attrs = {c.value.lower(): c.value for c in ATTRIBUTE_CHOICES}
+            valid_types = {c.value.lower(): c.value for c in ROLL_TYPE_CHOICES}
+
+            # Gather whatever arguments the user actually typed
+            raw_args = [arg for arg in (attr_val, type_val) if arg is not None]
+
+            for arg in raw_args:
+                low = arg.lower()
+                if low in valid_attrs:
+                    attr_val = valid_attrs[low]
+                elif low in valid_types:
+                    type_val = valid_types[low]
+
+        ctx = CommandContext("/attribute", interaction.author.name)
+        ctx.add(attr=attr_val, type=type_val)
+        await self._run_command(interaction, ctx, self._attribute(interaction, ctx, type_val, attr_val))
+
+    async def _attribute(
+        self,
+        interaction: commands.Context,
+        ctx: CommandContext,
+        roll_type: str,
+        attribute: str | None,
+    ) -> None:
+        # Input checks need no sheet, so they answer at once (ephemeral)
+        # without a defer.
+        num_dice, faces = 6, 6
+
+        await interaction.defer()
+
+        character = None
+
+        if attribute is not None:
+            character = await self._call_sheets(self.sheets.load_character, ctx.user)
+            ctx.add(char=character.char_id, name=character.name)
+            num_dice = character.attribute_value(attribute)
+
+        ctx.add(dice=f"{num_dice}d{faces}")
+        check_dice_count(num_dice)
+
+        rolls, sp = dice_module.roll_dice(num_dice, roll_type, faces)
+        character_line = f"**{character.name}**'s **{attribute.upper()}** check"
+        roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls, faces)
+        await interaction.send(f"{character_line}\n{roll_line}\nSP: {sp}")
         logger.info(
             format_roll_success(
                 ctx.user,
@@ -252,27 +340,27 @@ class DiceCog(commands.Cog):
 
     # ---- /attack -----------------------------------------------------------
 
-    @app_commands.command(name="attack", description="โจมตีด้วยอาวุธ")
+    @commands.hybrid_command(name="attack", description="โจมตีด้วยอาวุธ")
     @app_commands.describe(weapon="เลือกอาวุธ", type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)")
     @app_commands.choices(type=ROLL_TYPE_CHOICES)
     async def attack(
         self,
-        interaction: discord.Interaction,
+        interaction: commands.Context,
         weapon: str,
         type: str = "normal"
     ):
-        ctx = CommandContext("/attack", interaction.user.name)
+        ctx = CommandContext("/attack", interaction.author.name)
         ctx.add(weapon=weapon, type=type)
         await self._run_command(interaction, ctx, self._attack(interaction, ctx, weapon, type))
 
     async def _attack(
         self,
-        interaction: discord.Interaction,
+        interaction: commands.Context,
         ctx: CommandContext,
         weapon_name: str,
         roll_type: str,
     ) -> None:
-        await interaction.response.defer()
+        await interaction.defer()
 
         # One request for all three tabs; it also refreshes the weapon cache.
         data = await self._call_sheets(self.sheets.load_attack_data)
@@ -309,7 +397,7 @@ class DiceCog(commands.Cog):
             f"{roll_line}\n"
             f"SP: {sp}"
         )
-        await interaction.followup.send(message)
+        await interaction.send(message)
         logger.info(
             format_attack_success(
                 ctx.user,
@@ -365,29 +453,29 @@ class DiceCog(commands.Cog):
 
 # ---- /skill -----------------------------------------------------------
 
-    @app_commands.command(name="skill", description="ใช้ทักษะตัวละคร")
+    @commands.hybrid_command(name="skill", description="ใช้ทักษะตัวละคร")
     @app_commands.describe(skill="เลือกทักษะ", type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)", override_attribute="สเตตัสที่ใช้แทนทักษะ (ไม่ระบุ = ใช้สเตตัสตามทักษะ)")
     @app_commands.choices(type=ROLL_TYPE_CHOICES)
     async def skill(
         self,
-        interaction: discord.Interaction,
+        interaction: commands.Context,
         skill: str,
         type: str = "normal",
         override_attribute: str = None,
     ):
-        ctx = CommandContext("/skill", interaction.user.name)
+        ctx = CommandContext("/skill", interaction.author.name)
         ctx.add(skill=skill, type=type, override_attribute=override_attribute)
         await self._run_command(interaction, ctx, self._skill(interaction, ctx, skill, type, override_attribute))
 
     async def _skill(
         self,
-        interaction: discord.Interaction,
+        interaction: commands.Context,
         ctx: CommandContext,
         skill_name: str,
         roll_type: str,
         override_attribute: str | None = None,
     ) -> None:
-        await interaction.response.defer()
+        await interaction.defer()
 
         # One request for all three tabs; it also refreshes the weapon cache.
         data = await self._call_sheets(self.sheets.load_skill_data)
@@ -425,7 +513,7 @@ class DiceCog(commands.Cog):
             f"{roll_line}\n"
             f"SP: {sp}"
         )
-        await interaction.followup.send(message)
+        await interaction.send(message)
         logger.info(
             format_skill_success(
                 ctx.user,

@@ -25,6 +25,7 @@ from bot.sheets import SheetsClient
 logger = logging.getLogger(__name__)
 
 INTENTS = discord.Intents.default()
+INTENTS.message_content = True  # required for the bot to see messages in channels, even if it doesn't respond to them
 
 
 class DiceCommandTree(app_commands.CommandTree):
