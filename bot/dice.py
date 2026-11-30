@@ -66,5 +66,12 @@ def format_roll_line(roll_type: str, num_dice: int, rolls: list[int], faces: int
     if key not in DISPLAY_LABELS:
         raise ValueError(f"Unknown roll type: {roll_type!r}")
     label = DISPLAY_LABELS[key]
-    dice_str = ", ".join(str(r) for r in rolls)
-    return f"rolled [{label}] {num_dice}d{faces}: {dice_str}"
+    dice_str = ", ".join(format_roll(r, roll_type, faces) for r in rolls)
+    return f"**Rolled**: {num_dice}d{faces} ({dice_str}) `[{label}]`"
+
+def format_roll(roll: int, roll_type: str, faces: int):
+    pass_ratio = PASS_RATIOS[roll_type]
+    if roll > faces - ( faces * pass_ratio):
+        return f"**{str(roll)}**"
+    else:
+        return str(roll)

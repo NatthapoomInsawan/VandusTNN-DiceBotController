@@ -248,7 +248,7 @@ class DiceCog(commands.Cog):
 
         rolls, sp = dice_module.roll_dice(num_dice, roll_type, faces)
         roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls, faces)
-        await interaction.send(f"{roll_line}\nSP: {sp}")
+        await interaction.send(f"{roll_line}\n**SP**: `{sp}`")
         logger.info(
             format_roll_success(
                 ctx.user,
@@ -325,7 +325,7 @@ class DiceCog(commands.Cog):
         rolls, sp = dice_module.roll_dice(num_dice, roll_type, faces)
         character_line = f"**{character.name}**'s **{attribute.upper()}** check"
         roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls, faces)
-        await interaction.send(f"{character_line}\n{roll_line}\nSP: {sp}")
+        await interaction.send(f"{character_line}\n{roll_line}\n**SP**: `{sp}`")
         logger.info(
             format_roll_success(
                 ctx.user,
@@ -390,12 +390,12 @@ class DiceCog(commands.Cog):
 
         rolls, sp = dice_module.roll_dice(num_dice, roll_type)
         roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls)
-        breakdown = f"{weapon.skill} {skill_value} + {attribute} {attribute_value} = {num_dice}d6"
+        breakdown = f"**Dice**: {skill_value} [{weapon.skill}] +  {attribute_value} [{attribute}] = `{num_dice}d6`"
         message = (
-            f"{character.name} use {weapon.display_name}\n"
+            f"**{character.name}** use **{weapon.display_name}**\n"
             f"{breakdown}\n"
             f"{roll_line}\n"
-            f"SP: {sp}"
+            f"**SP**: `{sp}`"
         )
         await interaction.send(message)
         logger.info(
@@ -505,13 +505,13 @@ class DiceCog(commands.Cog):
 
         rolls, sp = dice_module.roll_dice(num_dice, roll_type)
         roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls)
-        override_text = f" (override)" if override_attribute is not None else ""
-        breakdown = f"{skill.skill} {skill_value} + {attribute.upper()} {attribute_value} {override_text} = {num_dice}d6"
+        override_text = f"(override)" if override_attribute is not None else ""
+        breakdown = f"{skill_value} [{skill.skill}] + {attribute_value} [{attribute.upper()}] {override_text} = `{num_dice}d6`"
         message = (
-            f"{character.name} use {skill.display_name}\n"
-            f"{breakdown}\n"
+            f"**{character.name}** use **{skill.display_name}**\n"
+            f"**Dice**: {breakdown}\n"
             f"{roll_line}\n"
-            f"SP: {sp}"
+            f"**SP**: `{sp}`"
         )
         await interaction.send(message)
         logger.info(
