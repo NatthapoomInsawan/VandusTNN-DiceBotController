@@ -24,7 +24,6 @@ from discord.ext import commands
 from bot import dice as dice_module
 from bot.errors import (
     CharacterNotFoundError,
-    DiceAndAttributeConflictError,
     InvalidDiceCountError,
     InvalidDiceCountRangeError,
     InvalidDiceNotationError,
@@ -316,6 +315,7 @@ class DiceCog(commands.Cog):
 
         if attribute is not None:
             character = await self._call_sheets(self.sheets.load_character, ctx.user)
+            attribute = normalize_attribute(attribute)
             ctx.add(char=character.char_id, name=character.name)
             num_dice = character.attribute_value(attribute)
 
@@ -323,7 +323,7 @@ class DiceCog(commands.Cog):
         check_dice_count(num_dice)
 
         rolls, sp = dice_module.roll_dice(num_dice, roll_type, faces)
-        character_line = f"**{character.name}**'s **{attribute.upper()}** check"
+        character_line = f"**{character.name}**'s **{attribute}** check"
         roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls, faces)
         await interaction.send(f"{character_line}\n{roll_line}\n**SP**: `{sp}`")
         logger.info(
@@ -454,18 +454,53 @@ class DiceCog(commands.Cog):
 # ---- /skill -----------------------------------------------------------
 
     @commands.hybrid_command(name="skill", description="ใช้ทักษะตัวละคร")
-    @app_commands.describe(skill="เลือกทักษะ", type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)", override_attribute="สเตตัสที่ใช้แทนทักษะ (ไม่ระบุ = ใช้สเตตัสตามทักษะ)")
+    @app_commands.describe(skill="เลือกทักษะ", type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)", support_skill="ทักษะสนับสนุน (ไม่ระบุ = ไม่มี)", override_attribute="สเตตัสที่ใช้แทนทักษะ (ไม่ระบุ = ใช้สเตตัสตามทักษะ)")
     @app_commands.choices(type=ROLL_TYPE_CHOICES)
     async def skill(
         self,
         interaction: commands.Context,
         skill: str,
         type: str = "normal",
+        support_skill: str = None,
         override_attribute: str = None,
     ):
+        # Safely extract string values (handles both /roll Choice objects and !roll plain strings)
+        type_val = type.value if isinstance(type, app_commands.Choice) else type
+        skill_val = skill.value if isinstance(skill, app_commands.Choice) else skill
+        support_skill_val = support_skill.value if isinstance(support_skill, app_commands.Choice) else support_skill
+        override_attribute_val = override_attribute.value if isinstance(override_attribute, app_commands.Choice) else override_attribute
+
+        # If triggered via "!roll" (interaction.interaction is None), auto-sort misplaced arguments!
+        if interaction.interaction is None:
+            valid_attrs = {c.value.lower(): c.value for c in ATTRIBUTE_CHOICES}
+            valid_types = {c.value.lower(): c.value for c in ROLL_TYPE_CHOICES}
+            skills = await self._skills_for_autocomplete(interaction.author.name)
+            valid_skills = {s.display_name.lower(): s.display_name for s in skills}
+        
+            # Gather whatever arguments the user actually typed
+            raw_args = [arg for arg in (skill_val, type_val, support_skill_val, override_attribute_val) if arg is not None]
+
+            for arg in raw_args:
+                low = arg.lower()
+                print(f"Processing argument: {arg} (lowercase: {low})")
+                if low in valid_types:
+                    type_val = valid_types[low]
+                elif low in valid_attrs:
+                    override_attribute_val = valid_attrs[low]
+                elif low in valid_skills:
+                    if skill_val is None:
+                        skill_val = valid_skills[low]
+                    elif support_skill_val is not None:
+                        support_skill_val = valid_skills[low]
+                elif skill_val is None:
+                    skill_val = arg
+
+        type_val = type_val or "normal"
+        support_skill_val = support_skill_val or None
+
         ctx = CommandContext("/skill", interaction.author.name)
-        ctx.add(skill=skill, type=type, override_attribute=override_attribute)
-        await self._run_command(interaction, ctx, self._skill(interaction, ctx, skill, type, override_attribute))
+        ctx.add(skill=skill_val, type=type_val, override_attribute=override_attribute_val, support_skill=support_skill_val)
+        await self._run_command(interaction, ctx, self._skill(interaction, ctx, skill_val, type_val, override_attribute_val, support_skill_val))
 
     async def _skill(
         self,
@@ -474,6 +509,7 @@ class DiceCog(commands.Cog):
         skill_name: str,
         roll_type: str,
         override_attribute: str | None = None,
+        support_skill: str | None = None
     ) -> None:
         await interaction.defer()
 
@@ -484,10 +520,17 @@ class DiceCog(commands.Cog):
         skill = next((s for s in data.skills if s.display_name.lower() == skill_name.lower()), None)
         if skill is None:
             raise SkillNotFoundError(skill_name, skill_name, type="Skill Info")
+
+        if support_skill is not None:
+            support_skill_obj = next((s for s in data.skills if s.display_name.lower() == support_skill.lower()), None)
+            if support_skill_obj is None:
+                raise SkillNotFoundError(support_skill, support_skill, type="Skill Info")
+            ctx.add(support_skill=support_skill_obj.display_name)
+        
         ctx.add(skill=skill.display_name, type=roll_type)
 
         # Skill setup problems first: they fail for every player alike.
-        attribute = override_attribute if override_attribute is not None else normalize_attribute(skill.attribute)
+        attribute = normalize_attribute(override_attribute) if override_attribute is not None else normalize_attribute(skill.attribute)
         if attribute is None:
             raise InvalidSkillAttributeError(skill.display_name, skill.attribute)
         require_skill_column(data.player_skill, skill.skill, type="Player Skill")
@@ -499,16 +542,19 @@ class DiceCog(commands.Cog):
 
         attribute_value = character.attribute_value(attribute)
         skill_value = lookup_skill_value(data.player_skill, character, skill.skill)
-        num_dice = attribute_value + skill_value
+        support_skill_value = lookup_skill_value(data.player_skill, character, support_skill_obj.skill) if support_skill is not None else 0
+        num_dice = attribute_value + skill_value + support_skill_value
         ctx.add(dice=f"{num_dice}d6")
         check_dice_count(num_dice)
 
         rolls, sp = dice_module.roll_dice(num_dice, roll_type)
         roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls)
-        override_text = f"(override)" if override_attribute is not None else ""
-        breakdown = f"{skill_value} [{skill.skill}] + {attribute_value} [{attribute.upper()}] {override_text} = `{num_dice}d6`"
+        support_skill_title = f"with **{support_skill_obj.skill}**" if support_skill is not None else ""
+        support_skill_text = f"+ {support_skill_value} [{support_skill_obj.skill}]" if support_skill is not None else ""
+        override_text = f"**(override)**" if override_attribute is not None else ""
+        breakdown = f"{skill_value} [{skill.skill}] {support_skill_text} + {attribute_value} [{attribute}] {override_text} = `{num_dice}d6`"
         message = (
-            f"**{character.name}** use **{skill.display_name}**\n"
+            f"**{character.name}** use **{skill.display_name}** {support_skill_title}\n"
             f"**Dice**: {breakdown}\n"
             f"{roll_line}\n"
             f"**SP**: `{sp}`"
@@ -526,6 +572,7 @@ class DiceCog(commands.Cog):
         )
 
     @skill.autocomplete("skill")
+    @skill.autocomplete("support_skill")
     async def skill_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
