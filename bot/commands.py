@@ -341,17 +341,50 @@ class DiceCog(commands.Cog):
     # ---- /attack -----------------------------------------------------------
 
     @commands.hybrid_command(name="attack", description="โจมตีด้วยอาวุธ")
-    @app_commands.describe(weapon="เลือกอาวุธ", type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)")
+    @app_commands.describe(weapon="เลือกอาวุธ", type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)", support_skill="ทักษะสนับสนุน (ไม่ระบุ = ไม่มี)")
     @app_commands.choices(type=ROLL_TYPE_CHOICES)
     async def attack(
         self,
         interaction: commands.Context,
         weapon: str,
-        type: str = "normal"
+        type: str = "normal",
+        support_skill: str = None,
     ):
+        # Safely extract string values (handles both /roll Choice objects and !roll plain strings)
+        type_val = type.value if isinstance(type, app_commands.Choice) else type
+        weapon_val = weapon.value if isinstance(weapon, app_commands.Choice) else weapon
+        support_skill_val = support_skill.value if isinstance(support_skill, app_commands.Choice) else support_skill
+
+        # If triggered via "!roll" (interaction.interaction is None), auto-sort misplaced arguments!
+        if interaction.interaction is None:
+            valid_types = {c.value.lower(): c.value for c in ROLL_TYPE_CHOICES}
+            weapons = await self._weapons_for_autocomplete(interaction.author.name)
+            support_skills = await self._skills_for_autocomplete(interaction.author.name)
+
+            valid_weapons = {w.display_name.lower(): w.display_name for w in weapons}
+            valid_support_skills = {s.display_name.lower(): s.display_name for s in support_skills}
+
+            # Gather whatever arguments the user actually typed
+            raw_args = [arg for arg in (weapon_val, type_val, support_skill_val) if arg is not None]
+
+            # remove the default weapon value to allow for auto-sorting
+            type_val = "normal"
+            weapon_val = support_skill_val = None
+
+            for arg in raw_args:
+                low = arg.lower()
+                if low in valid_types:
+                    type_val = valid_types[low]
+                elif low in valid_weapons:
+                    weapon_val = valid_weapons[low]
+                elif weapon_val is None:
+                    weapon_val = arg
+                elif low in valid_support_skills:
+                    support_skill_val = valid_support_skills[low]
+
         ctx = CommandContext("/attack", interaction.author.name)
-        ctx.add(weapon=weapon, type=type)
-        await self._run_command(interaction, ctx, self._attack(interaction, ctx, weapon, type))
+        ctx.add(weapon=weapon_val, type=type_val, support_skill=support_skill_val)
+        await self._run_command(interaction, ctx, self._attack(interaction, ctx, weapon_val, type_val, support_skill_val))
 
     async def _attack(
         self,
@@ -359,12 +392,20 @@ class DiceCog(commands.Cog):
         ctx: CommandContext,
         weapon_name: str,
         roll_type: str,
+        support_skill: str | None = None
     ) -> None:
         await interaction.defer()
 
         # One request for all three tabs; it also refreshes the weapon cache.
         data = await self._call_sheets(self.sheets.load_attack_data)
+        skill_data = await self._call_sheets(self.sheets.load_skill_data)
         self.weapon_cache.store(data.weapons)
+
+        if support_skill is not None:
+            support_skill_obj = next((s for s in skill_data.skills if s.display_name.lower() == support_skill.lower()), None)
+            if support_skill_obj is None:
+                raise SkillNotFoundError(support_skill, support_skill, type="Skill Info")
+            ctx.add(support_skill=support_skill_obj.display_name)
 
         weapon = next((w for w in data.weapons if w.display_name == weapon_name), None)
         if weapon is None:
@@ -384,15 +425,20 @@ class DiceCog(commands.Cog):
 
         attribute_value = character.attribute_value(attribute)
         skill_value = lookup_skill_value(data.player_skill, character, weapon.skill)
-        num_dice = attribute_value + skill_value
+        support_skill_value = lookup_skill_value(data.player_skill, character, support_skill_obj.skill) if support_skill is not None else 0
+        num_dice = attribute_value + skill_value + support_skill_value
         ctx.add(dice=f"{num_dice}d6")
         check_dice_count(num_dice)
 
         rolls, sp = dice_module.roll_dice(num_dice, roll_type)
         roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls)
-        breakdown = f"**Dice**: {skill_value} [{weapon.skill}] +  {attribute_value} [{attribute}] = `{num_dice}d6`"
+
+        support_skill_title = f"with **{support_skill_obj.skill}**" if support_skill is not None else ""
+        support_skill_text = f"+ {support_skill_value} [{support_skill_obj.skill}]" if support_skill is not None else ""
+
+        breakdown = f"**Dice**: {skill_value} [{weapon.skill}] +  {attribute_value} [{attribute}] + {support_skill_text} = `{num_dice}d6`"
         message = (
-            f"**{character.name}** use **{weapon.display_name}**\n"
+            f"**{character.name}** use **{weapon.display_name}** {support_skill_title}\n"
             f"{breakdown}\n"
             f"{roll_line}\n"
             f"**SP**: `{sp}`"
@@ -480,9 +526,12 @@ class DiceCog(commands.Cog):
             # Gather whatever arguments the user actually typed
             raw_args = [arg for arg in (skill_val, type_val, support_skill_val, override_attribute_val) if arg is not None]
 
+            # remove the default weapon value to allow for auto-sorting
+            type_val = "normal"
+            skill_val = support_skill_val = override_attribute_val = None
+
             for arg in raw_args:
                 low = arg.lower()
-                print(f"Processing argument: {arg} (lowercase: {low})")
                 if low in valid_types:
                     type_val = valid_types[low]
                 elif low in valid_attrs:
@@ -490,13 +539,10 @@ class DiceCog(commands.Cog):
                 elif low in valid_skills:
                     if skill_val is None:
                         skill_val = valid_skills[low]
-                    elif support_skill_val is not None:
+                    elif support_skill_val is None:
                         support_skill_val = valid_skills[low]
                 elif skill_val is None:
                     skill_val = arg
-
-        type_val = type_val or "normal"
-        support_skill_val = support_skill_val or None
 
         ctx = CommandContext("/skill", interaction.author.name)
         ctx.add(skill=skill_val, type=type_val, override_attribute=override_attribute_val, support_skill=support_skill_val)
@@ -573,6 +619,7 @@ class DiceCog(commands.Cog):
 
     @skill.autocomplete("skill")
     @skill.autocomplete("support_skill")
+    @attack.autocomplete("support_skill")
     async def skill_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
