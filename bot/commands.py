@@ -71,11 +71,12 @@ ROLL_TYPE_CHOICES = [
 
 ATTRIBUTE_CHOICES = [app_commands.Choice(name=a, value=a) for a in ATTRIBUTE_NAMES]
 
-DICE_NOTATION_RE = re.compile(r"^(\d+)\s*d\s*(\d+)$", re.IGNORECASE)
+DICE_NOTATION_RE = re.compile(r"^(?:!dice\s+)?([+-]?\d+)\s*d\s*(\d+)\s*(.+)?$", re.IGNORECASE)
+MODIFIER_RE = re.compile(r"^([+-]?\d+)(\[.*?\])?$", re.IGNORECASE)
 
 
-def parse_dice_notation(notation: str) -> tuple[int, int]:
-    """Parses NdM dice notation (e.g. "3d6") into (count, faces).
+def parse_dice_notation(notation: str) -> tuple[int, int, str | None]:
+    """Parses NdM dice notation (e.g. "3d6") into (count, faces, description).
 
     Raises InvalidDiceNotationError for malformed input, InvalidDiceCountRangeError
     if count is outside MIN_DICE-MAX_DICE, and InvalidDieSizeError if faces isn't
@@ -85,12 +86,23 @@ def parse_dice_notation(notation: str) -> tuple[int, int]:
     if not match:
         raise InvalidDiceNotationError(notation)
     count, faces = int(match.group(1)), int(match.group(2))
+    description = match.group(3)
     if not (dice_module.MIN_DICE <= count <= dice_module.MAX_DICE):
         raise InvalidDiceCountRangeError(count, dice_module.MIN_DICE, dice_module.MAX_DICE)
     if faces not in dice_module.SUPPORTED_FACES:
         raise InvalidDieSizeError(faces)
-    return count, faces
+    return count, faces, description
 
+def parse_modifier(modifier: str) -> tuple[int, str | None]:
+    """Parses a dicepool modifier like "+3", "2", "-1", or "-2[text]".
+    Returns (value, description).
+    """
+    match = MODIFIER_RE.match(modifier.strip())
+    if not match:
+        raise InvalidDiceNotationError(modifier)
+    value = int(match.group(1))
+    description = match.group(2)
+    return value, description
 
 def check_dice_count(num_dice: int) -> None:
     """For dice counts computed from the sheet."""
@@ -191,38 +203,44 @@ class DiceCog(commands.Cog):
 
     @commands.hybrid_command(name="dice", description="ทอยลูกเต๋าระบบ SP")
     @app_commands.describe(
-        dice="สัญกรณ์ลูกเต๋า เช่น 3d6, 2d8, 4d20",
+        dice="สัญกรณ์ลูกเต๋า เช่น 3d6, 2d8, 4d20คำอธิบาย",
         type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)",
+        modifier="ตัวปรับแต่งเต๋า (ไม่ระบุ = ไม่มี) เช่น +2, -1, +3[คำอธิบาย]"
     )
     @app_commands.choices(type=ROLL_TYPE_CHOICES)
     async def dice(
         self,
         interaction: commands.Context,
         dice: str | None = None,
+        modifier: str | None = None,
         type: str = "normal",
         
     ):
         # Safely extract string values (handles both /roll Choice objects and !roll plain strings)
         type_val = type.value if isinstance(type, app_commands.Choice) else type
+        modifier_val = modifier.value if isinstance(modifier, app_commands.Choice) else modifier
 
         # If triggered via "!roll" (interaction.interaction is None), auto-sort misplaced arguments!
         if interaction.interaction is None:
             valid_types = {c.value.lower(): c.value for c in ROLL_TYPE_CHOICES}
 
             # Gather whatever arguments the user actually typed
-            raw_args = [arg for arg in (dice, type_val) if arg is not None]
+            raw_args = [arg for arg in (dice, type_val, modifier_val) if arg is not None]
 
-            dice = None
+            dice = modifier_val = None
 
             for arg in raw_args:
                 low = arg.lower()
                 if low in valid_types:
                     type_val = valid_types[low]
-                else:
-                    dice = arg  # Treat anything else (like "3d6") as dice notation
+                elif dice is None and DICE_NOTATION_RE.match(arg):
+                    dice = arg
+                elif modifier_val is None and MODIFIER_RE.match(arg):
+                    modifier_val = arg
+
         ctx = CommandContext("/roll", interaction.author.name)
-        ctx.add(type=type_val, notation=dice)
-        await self._run_command(interaction, ctx, self._dice(interaction, ctx, type_val, dice))
+        ctx.add(type=type_val, notation=dice, modifier=modifier_val)
+        await self._run_command(interaction, ctx, self._dice(interaction, ctx, type_val, dice, modifier_val))
 
     async def _dice(
         self,
@@ -230,23 +248,36 @@ class DiceCog(commands.Cog):
         ctx: CommandContext,
         roll_type: str,
         notation: str | None,
+        modifier_notation: str | None = None
     ) -> None:
         # Input checks need no sheet, so they answer at once (ephemeral)
         # without a defer.
 
         num_dice, faces = 6, 6
+        dice_description = None
+
         if notation is not None:
-            num_dice, faces = parse_dice_notation(notation)
+            num_dice, faces, dice_description = parse_dice_notation(notation)
+
+        mod_dice = None
+        mod_description = None
+        if modifier_notation is not None:
+            # Parse the modifier notation (e.g., "+2", "-1") and adjust num_dice accordingly
+            mod_dice, mod_description = parse_modifier(modifier_notation)
+            if mod_dice is None:
+                raise InvalidDiceNotationError(f"Invalid modifier: {modifier_notation}")
+            else:
+                num_dice += mod_dice
 
         await interaction.defer()
 
         character = None
-        
-        ctx.add(dice=f"{num_dice}d{faces}")
+
+        ctx.add(dice=f"{num_dice}d{faces}{dice_description}{mod_description}")
         check_dice_count(num_dice)
 
         rolls, sp = dice_module.roll_dice(num_dice, roll_type, faces)
-        roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls, faces)
+        roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls, faces, dice_description=dice_description, mod_description=mod_description, mod_dice=mod_dice)
         await interaction.send(f"{roll_line}\n**SP**: `{sp}`")
         logger.info(
             format_roll_success(
@@ -257,6 +288,9 @@ class DiceCog(commands.Cog):
                 faces=faces,
                 roll_type=roll_type,
                 sp=sp,
+                modifiers=mod_dice,
+                dice_description=dice_description,
+                mod_description=mod_description
             )
         )
 
@@ -266,6 +300,7 @@ class DiceCog(commands.Cog):
     @app_commands.describe(
         attribute="attribute ที่ใช้",
         type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)",
+        modifier="ตัวปรับแต่งเต๋า (ไม่ระบุ = ไม่มี) เช่น +2, -1, +3[คำอธิบาย]"
     )
     @app_commands.choices(type=ROLL_TYPE_CHOICES, attribute=ATTRIBUTE_CHOICES)
     async def attribute(
@@ -273,11 +308,13 @@ class DiceCog(commands.Cog):
         interaction: commands.Context,
         attribute: str | None = None,
         type: str = "normal",
+        modifier: str | None = None
         
     ):
         # Safely extract string values (handles both /roll Choice objects and !roll plain strings)
         attr_val = attribute.value if isinstance(attribute, app_commands.Choice) else attribute
         type_val = type.value if isinstance(type, app_commands.Choice) else type
+        modifier_val = modifier.value if isinstance(modifier, app_commands.Choice) else modifier
 
         # If triggered via "!roll" (interaction.interaction is None), auto-sort misplaced arguments!
         if interaction.interaction is None:
@@ -285,7 +322,10 @@ class DiceCog(commands.Cog):
             valid_types = {c.value.lower(): c.value for c in ROLL_TYPE_CHOICES}
 
             # Gather whatever arguments the user actually typed
-            raw_args = [arg for arg in (attr_val, type_val) if arg is not None]
+            raw_args = [arg for arg in (attr_val, type_val, modifier_val) if arg is not None]
+
+            type_val = "normal"
+            attr_val = modifier_val = None
 
             for arg in raw_args:
                 low = arg.lower()
@@ -293,10 +333,12 @@ class DiceCog(commands.Cog):
                     attr_val = valid_attrs[low]
                 elif low in valid_types:
                     type_val = valid_types[low]
+                elif modifier_val is None and MODIFIER_RE.match(arg):
+                    modifier_val = arg
 
         ctx = CommandContext("/attribute", interaction.author.name)
-        ctx.add(attr=attr_val, type=type_val)
-        await self._run_command(interaction, ctx, self._attribute(interaction, ctx, type_val, attr_val))
+        ctx.add(attr=attr_val, type=type_val, modifier=modifier_val)
+        await self._run_command(interaction, ctx, self._attribute(interaction, ctx, type_val, attr_val, modifier_val))
 
     async def _attribute(
         self,
@@ -304,6 +346,7 @@ class DiceCog(commands.Cog):
         ctx: CommandContext,
         roll_type: str,
         attribute: str | None,
+        modifier: str | None = None
     ) -> None:
         # Input checks need no sheet, so they answer at once (ephemeral)
         # without a defer.
@@ -319,12 +362,22 @@ class DiceCog(commands.Cog):
             ctx.add(char=character.char_id, name=character.name)
             num_dice = character.attribute_value(attribute)
 
+
+        mod_dice = None
+        mod_description = None
+        if modifier is not None:
+            mod_dice, mod_description = parse_modifier(modifier)
+            if mod_dice is None:
+                raise InvalidDiceNotationError(f"Invalid modifier: {modifier}")
+            else:
+                num_dice += mod_dice
+
         ctx.add(dice=f"{num_dice}d{faces}")
         check_dice_count(num_dice)
 
         rolls, sp = dice_module.roll_dice(num_dice, roll_type, faces)
         character_line = f"**{character.name}**'s **{attribute}** check"
-        roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls, faces)
+        roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls, faces, mod_description=mod_description, mod_dice=mod_dice)
         await interaction.send(f"{character_line}\n{roll_line}\n**SP**: `{sp}`")
         logger.info(
             format_roll_success(
@@ -341,7 +394,12 @@ class DiceCog(commands.Cog):
     # ---- /attack -----------------------------------------------------------
 
     @commands.hybrid_command(name="attack", description="โจมตีด้วยอาวุธ")
-    @app_commands.describe(weapon="เลือกอาวุธ", type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)", support_skill="ทักษะสนับสนุน (ไม่ระบุ = ไม่มี)")
+    @app_commands.describe(
+        weapon="เลือกอาวุธ", 
+        type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)", 
+        support_skill="ทักษะสนับสนุน (ไม่ระบุ = ไม่มี)",
+        modifier="ตัวปรับแต่งเต๋า (ไม่ระบุ = ไม่มี) เช่น +2, -1, +3[คำอธิบาย]"
+        )
     @app_commands.choices(type=ROLL_TYPE_CHOICES)
     async def attack(
         self,
@@ -349,11 +407,13 @@ class DiceCog(commands.Cog):
         weapon: str,
         type: str = "normal",
         support_skill: str = None,
+        modifier: str | None = None,
     ):
         # Safely extract string values (handles both /roll Choice objects and !roll plain strings)
         type_val = type.value if isinstance(type, app_commands.Choice) else type
         weapon_val = weapon.value if isinstance(weapon, app_commands.Choice) else weapon
         support_skill_val = support_skill.value if isinstance(support_skill, app_commands.Choice) else support_skill
+        modifier_val = modifier.value if isinstance(modifier, app_commands.Choice) else modifier
 
         # If triggered via "!roll" (interaction.interaction is None), auto-sort misplaced arguments!
         if interaction.interaction is None:
@@ -365,11 +425,11 @@ class DiceCog(commands.Cog):
             valid_support_skills = {s.display_name.lower(): s.display_name for s in support_skills}
 
             # Gather whatever arguments the user actually typed
-            raw_args = [arg for arg in (weapon_val, type_val, support_skill_val) if arg is not None]
+            raw_args = [arg for arg in (weapon_val, type_val, support_skill_val, modifier_val) if arg is not None]
 
             # remove the default weapon value to allow for auto-sorting
             type_val = "normal"
-            weapon_val = support_skill_val = None
+            weapon_val = support_skill_val = modifier_val = None
 
             for arg in raw_args:
                 low = arg.lower()
@@ -381,10 +441,12 @@ class DiceCog(commands.Cog):
                     weapon_val = arg
                 elif low in valid_support_skills:
                     support_skill_val = valid_support_skills[low]
+                elif modifier_val is None and MODIFIER_RE.match(arg):
+                    modifier_val = arg
 
         ctx = CommandContext("/attack", interaction.author.name)
-        ctx.add(weapon=weapon_val, type=type_val, support_skill=support_skill_val)
-        await self._run_command(interaction, ctx, self._attack(interaction, ctx, weapon_val, type_val, support_skill_val))
+        ctx.add(weapon=weapon_val, type=type_val, support_skill=support_skill_val, modifier=modifier_val)
+        await self._run_command(interaction, ctx, self._attack(interaction, ctx, weapon_val, type_val, support_skill_val, modifier_val))
 
     async def _attack(
         self,
@@ -392,7 +454,8 @@ class DiceCog(commands.Cog):
         ctx: CommandContext,
         weapon_name: str,
         roll_type: str,
-        support_skill: str | None = None
+        support_skill: str | None = None,
+        modifier: str | None = None
     ) -> None:
         await interaction.defer()
 
@@ -423,20 +486,33 @@ class DiceCog(commands.Cog):
             raise CharacterNotFoundError(ctx.user)
         ctx.add(char=character.char_id, name=character.name)
 
+        mod_description = None
+        if modifier is not None:
+            mod_dice, mod_description = parse_modifier(modifier)
+            if mod_dice is None:
+                raise InvalidDiceNotationError(f"Invalid modifier: {modifier}")
+
         attribute_value = character.attribute_value(attribute)
         skill_value = lookup_skill_value(data.player_skill, character, weapon.skill)
         support_skill_value = lookup_skill_value(data.player_skill, character, support_skill_obj.skill) if support_skill is not None else 0
-        num_dice = attribute_value + skill_value + support_skill_value
+        
+        modifier_value = mod_dice if modifier is not None else 0
+        num_dice = attribute_value + skill_value + support_skill_value + modifier_value
         ctx.add(dice=f"{num_dice}d6")
         check_dice_count(num_dice)
 
-        rolls, sp = dice_module.roll_dice(num_dice, roll_type)
-        roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls)
 
         support_skill_title = f"with **{support_skill_obj.skill}**" if support_skill is not None else ""
         support_skill_text = f"+ {support_skill_value} [{support_skill_obj.skill}]" if support_skill is not None else ""
 
-        breakdown = f"**Dice**: {skill_value} [{weapon.skill}] +  {attribute_value} [{attribute}] + {support_skill_text} = `{num_dice}d6`"
+        mod_sign = dice_module.get_sign(modifier_value)
+        mod_description = mod_description if mod_description is not None else ""
+        modifier_text = f"{mod_sign} {abs(modifier_value)} {mod_description} " if modifier is not None else ""
+        
+        rolls, sp = dice_module.roll_dice(num_dice, roll_type)
+        roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls, 6)
+
+        breakdown = f"**Dice**: {skill_value} [{weapon.skill}] +  {attribute_value} [{attribute}] {support_skill_text} {modifier_text} = `{num_dice}d6`"
         message = (
             f"**{character.name}** use **{weapon.display_name}** {support_skill_title}\n"
             f"{breakdown}\n"
@@ -500,7 +576,13 @@ class DiceCog(commands.Cog):
 # ---- /skill -----------------------------------------------------------
 
     @commands.hybrid_command(name="skill", description="ใช้ทักษะตัวละคร")
-    @app_commands.describe(skill="เลือกทักษะ", type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)", support_skill="ทักษะสนับสนุน (ไม่ระบุ = ไม่มี)", override_attribute="สเตตัสที่ใช้แทนทักษะ (ไม่ระบุ = ใช้สเตตัสตามทักษะ)")
+    @app_commands.describe(
+        skill="เลือกทักษะ", 
+        type="ประเภทการทอย (ไม่ระบุ = ใช้ประเภทปกติ)", 
+        support_skill="ทักษะสนับสนุน (ไม่ระบุ = ไม่มี)", 
+        override_attribute="สเตตัสที่ใช้แทนทักษะ (ไม่ระบุ = ใช้สเตตัสตามทักษะ)",
+        modifier="ตัวปรับแต่งเต๋า (ไม่ระบุ = ไม่มี) เช่น +2, -1, +3[คำอธิบาย]"
+    )
     @app_commands.choices(type=ROLL_TYPE_CHOICES)
     async def skill(
         self,
@@ -509,12 +591,14 @@ class DiceCog(commands.Cog):
         type: str = "normal",
         support_skill: str = None,
         override_attribute: str = None,
+        modifier: str | None = None,
     ):
         # Safely extract string values (handles both /roll Choice objects and !roll plain strings)
         type_val = type.value if isinstance(type, app_commands.Choice) else type
         skill_val = skill.value if isinstance(skill, app_commands.Choice) else skill
         support_skill_val = support_skill.value if isinstance(support_skill, app_commands.Choice) else support_skill
         override_attribute_val = override_attribute.value if isinstance(override_attribute, app_commands.Choice) else override_attribute
+        modifier_val = modifier.value if isinstance(modifier, app_commands.Choice) else modifier
 
         # If triggered via "!roll" (interaction.interaction is None), auto-sort misplaced arguments!
         if interaction.interaction is None:
@@ -524,11 +608,11 @@ class DiceCog(commands.Cog):
             valid_skills = {s.display_name.lower(): s.display_name for s in skills}
         
             # Gather whatever arguments the user actually typed
-            raw_args = [arg for arg in (skill_val, type_val, support_skill_val, override_attribute_val) if arg is not None]
+            raw_args = [arg for arg in (skill_val, type_val, support_skill_val, override_attribute_val, modifier_val) if arg is not None]
 
             # remove the default weapon value to allow for auto-sorting
             type_val = "normal"
-            skill_val = support_skill_val = override_attribute_val = None
+            skill_val = support_skill_val = override_attribute_val = modifier_val = None
 
             for arg in raw_args:
                 low = arg.lower()
@@ -543,10 +627,12 @@ class DiceCog(commands.Cog):
                         support_skill_val = valid_skills[low]
                 elif skill_val is None:
                     skill_val = arg
+                elif modifier_val is None and MODIFIER_RE.match(arg):
+                    modifier_val = arg
 
         ctx = CommandContext("/skill", interaction.author.name)
-        ctx.add(skill=skill_val, type=type_val, override_attribute=override_attribute_val, support_skill=support_skill_val)
-        await self._run_command(interaction, ctx, self._skill(interaction, ctx, skill_val, type_val, override_attribute_val, support_skill_val))
+        ctx.add(skill=skill_val, type=type_val, override_attribute=override_attribute_val, support_skill=support_skill_val, modifier=modifier_val)
+        await self._run_command(interaction, ctx, self._skill(interaction, ctx, skill_val, type_val, override_attribute_val, support_skill_val, modifier_val))
 
     async def _skill(
         self,
@@ -555,7 +641,8 @@ class DiceCog(commands.Cog):
         skill_name: str,
         roll_type: str,
         override_attribute: str | None = None,
-        support_skill: str | None = None
+        support_skill: str | None = None,
+        modifier: str | None = None
     ) -> None:
         await interaction.defer()
 
@@ -586,19 +673,32 @@ class DiceCog(commands.Cog):
             raise CharacterNotFoundError(ctx.user)
         ctx.add(char=character.char_id, name=character.name)
 
+        if modifier is not None:
+            mod_dice, mod_description = parse_modifier(modifier)
+            if mod_dice is None:
+                raise InvalidDiceNotationError(f"Invalid modifier: {modifier}")
+
         attribute_value = character.attribute_value(attribute)
         skill_value = lookup_skill_value(data.player_skill, character, skill.skill)
         support_skill_value = lookup_skill_value(data.player_skill, character, support_skill_obj.skill) if support_skill is not None else 0
-        num_dice = attribute_value + skill_value + support_skill_value
+        modifier_value = mod_dice if modifier is not None else 0
+        num_dice = attribute_value + skill_value + support_skill_value + modifier_value
         ctx.add(dice=f"{num_dice}d6")
         check_dice_count(num_dice)
 
         rolls, sp = dice_module.roll_dice(num_dice, roll_type)
         roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls)
+
         support_skill_title = f"with **{support_skill_obj.skill}**" if support_skill is not None else ""
         support_skill_text = f"+ {support_skill_value} [{support_skill_obj.skill}]" if support_skill is not None else ""
+
         override_text = f"**(override)**" if override_attribute is not None else ""
-        breakdown = f"{skill_value} [{skill.skill}] {support_skill_text} + {attribute_value} [{attribute}] {override_text} = `{num_dice}d6`"
+
+        mod_sign = dice_module.get_sign(modifier_value)
+        mod_description = mod_description if mod_description is not None else ""
+        modifier_text = f"{mod_sign} {abs(modifier_value)} {mod_description} " if modifier is not None else ""
+        
+        breakdown = f"{skill_value} [{skill.skill}] {support_skill_text} + {attribute_value} [{attribute}] {override_text} {modifier_text} = `{num_dice}d6`"
         message = (
             f"**{character.name}** use **{skill.display_name}** {support_skill_title}\n"
             f"**Dice**: {breakdown}\n"

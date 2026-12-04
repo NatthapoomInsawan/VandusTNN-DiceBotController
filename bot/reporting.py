@@ -163,9 +163,17 @@ def format_roll_success(
     faces: int,
     roll_type: str,
     sp: int,
+    modifiers: int | None = None,
+    dice_description: str | None = None,
+    mod_description: str | None = None,
 ) -> str:
     """e.g. "/roll haconn -> Play C, STR 5d6 Normal, SP 3" """
-    dice_part = f"{num_dice}d{faces} {_label(roll_type)}"
+
+    dice_description = dice_description if dice_description is not None else ""
+    mod_description = mod_description if mod_description is not None else ""
+
+    mod_part = f"{modifiers}d{faces}{mod_description}" if mod_description else ""
+    dice_part = f"{num_dice}d{faces}{dice_description} {mod_part} {_label(roll_type)}"
     if attribute:
         dice_part = f"{attribute} {dice_part}"
     parts = [char_name, dice_part] if char_name else [dice_part]
