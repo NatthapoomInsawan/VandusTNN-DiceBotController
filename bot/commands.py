@@ -111,6 +111,11 @@ def check_dice_count(num_dice: int) -> None:
     if num_dice > dice_module.MAX_DICE:
         raise TooManyDiceError(num_dice, dice_module.MAX_DICE)
 
+def character_embed (title: str, description: str, portrait_url: str) -> discord.Embed:
+    """Creates a Discord embed with the given title, description, and image URL."""
+    embed = discord.Embed(title=title, description=description  )
+    embed.set_thumbnail(url=portrait_url if portrait_url else discord.Embed.Empty)
+    return embed
 
 # ---- error reporting (shared with the command tree's on_error) -------------
 
@@ -376,9 +381,14 @@ class DiceCog(commands.Cog):
         check_dice_count(num_dice)
 
         rolls, sp = dice_module.roll_dice(num_dice, roll_type, faces)
-        character_line = f"**{character.name}**'s **{attribute}** check"
         roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls, faces, mod_description=mod_description, mod_dice=mod_dice)
-        await interaction.send(f"{character_line}\n{roll_line}\n**SP**: `{sp}`")
+
+        title = f"**{character.name}**'s **{attribute}** check"
+        message = f"{roll_line}\n**SP**: `{sp}`"
+
+        embed = character_embed(title=title, description=message, portrait_url=character.portrait)
+        await interaction.send(embed=embed)
+        
         logger.info(
             format_roll_success(
                 ctx.user,
@@ -512,14 +522,17 @@ class DiceCog(commands.Cog):
         rolls, sp = dice_module.roll_dice(num_dice, roll_type)
         roll_line = dice_module.format_roll_line(roll_type, num_dice, rolls, 6)
 
+        title = f"**{character.name}** use **{weapon.display_name}** {support_skill_title}"
         breakdown = f"**Dice**: {skill_value} [{weapon.skill}] +  {attribute_value} [{attribute}] {support_skill_text} {modifier_text} = `{num_dice}d6`"
         message = (
-            f"**{character.name}** use **{weapon.display_name}** {support_skill_title}\n"
             f"{breakdown}\n"
             f"{roll_line}\n"
             f"**SP**: `{sp}`"
         )
-        await interaction.send(message)
+
+        embed = character_embed(title=title, description=message, portrait_url=character.portrait)
+        await interaction.send(embed=embed)
+
         logger.info(
             format_attack_success(
                 ctx.user,
@@ -673,6 +686,7 @@ class DiceCog(commands.Cog):
             raise CharacterNotFoundError(ctx.user)
         ctx.add(char=character.char_id, name=character.name)
 
+        mod_description = None
         if modifier is not None:
             mod_dice, mod_description = parse_modifier(modifier)
             if mod_dice is None:
@@ -697,15 +711,18 @@ class DiceCog(commands.Cog):
         mod_sign = dice_module.get_sign(modifier_value)
         mod_description = mod_description if mod_description is not None else ""
         modifier_text = f"{mod_sign} {abs(modifier_value)} {mod_description} " if modifier is not None else ""
-        
+
+        title = f"**{character.name}** use **{skill.display_name}** {support_skill_title}\n"
         breakdown = f"{skill_value} [{skill.skill}] {support_skill_text} + {attribute_value} [{attribute}] {override_text} {modifier_text} = `{num_dice}d6`"
         message = (
-            f"**{character.name}** use **{skill.display_name}** {support_skill_title}\n"
             f"**Dice**: {breakdown}\n"
             f"{roll_line}\n"
             f"**SP**: `{sp}`"
         )
-        await interaction.send(message)
+
+        embed = character_embed(title=title, description=message, portrait_url=character.portrait)
+        await interaction.send(embed=embed)
+
         logger.info(
             format_skill_success(
                 ctx.user,

@@ -54,6 +54,7 @@ class Character:
     char_id: str  # e.g. "S1001", the join key into "Player Skill"
     name: str
     race: str
+    portrait: str  # a Discord CDN URL, or empty string if none
     # Raw cell values keyed by attribute column ({"STR": "10", ...}), parsed
     # only when used: a bad cell in one stat must not break rolls that use
     # another, and the error should name the stat that was actually rolled.

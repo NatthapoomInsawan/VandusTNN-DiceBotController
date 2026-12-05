@@ -151,6 +151,7 @@ def find_character(table: SheetTable, discord_username: str) -> Character | None
                 char_id=str(row.get("ID", "")).strip(),
                 name=str(row.get("Name", "")).strip(),
                 race=str(row.get("Race", "")).strip(),
+                portrait=str(row.get("Portrait", "")).strip(),
                 attributes={attr: row[attr] for attr in ATTRIBUTE_NAMES if attr in row},
             )
     return None
