@@ -713,7 +713,7 @@ class DiceCog(commands.Cog):
         modifier_text = f"{mod_sign} {abs(modifier_value)} {mod_description} " if modifier is not None else ""
 
         title = f"**{character.name}** use **{skill.display_name}** {support_skill_title}\n"
-        breakdown = f"{skill_value} [{skill.skill}] {support_skill_text} + {attribute_value} [{attribute}] {override_text} {modifier_text} = `{num_dice}d6`"
+        breakdown = f"{attribute_value} [{attribute}] {override_text}+ {skill_value} [{skill.skill}] {support_skill_text} {modifier_text} = `{num_dice}d6`"
         message = (
             f"**Dice**: {breakdown}\n"
             f"{roll_line}\n"
