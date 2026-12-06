@@ -114,7 +114,7 @@ def check_dice_count(num_dice: int) -> None:
 def character_embed (title: str, description: str, portrait_url: str) -> discord.Embed:
     """Creates a Discord embed with the given title, description, and image URL."""
     embed = discord.Embed(title=title, description=description  )
-    embed.set_thumbnail(url=portrait_url if portrait_url else discord.Embed.Empty)
+    embed.set_thumbnail(url=portrait_url if portrait_url else None)
     return embed
 
 # ---- error reporting (shared with the command tree's on_error) -------------
