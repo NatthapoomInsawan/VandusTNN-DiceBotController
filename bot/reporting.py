@@ -154,6 +154,14 @@ def format_reply_failure(ctx: CommandContext, error: BaseException) -> str:
     return redact("\n".join(lines))
 
 
+def format_dl_success(sp: int, dl: int) -> str:
+    is_success = sp >= dl
+    ep = sp - dl
+    success_line = "[Success]" if is_success else "[failed]"
+    exceed_point_line = f"with {ep} Exceed point" if ep > 0 else ''
+    format_line = f"DL: {dl} {success_line} {exceed_point_line}"
+    return format_line
+
 def format_roll_success(
     user: str | None,
     *,
@@ -163,6 +171,7 @@ def format_roll_success(
     faces: int,
     roll_type: str,
     sp: int,
+    dl: int | None,
     modifiers: int | None = None,
     dice_description: str | None = None,
     mod_description: str | None = None,
@@ -171,13 +180,14 @@ def format_roll_success(
 
     dice_description = dice_description if dice_description is not None else ""
     mod_description = mod_description if mod_description is not None else ""
+    success_description = format_dl_success(sp, dl) if dl is not None else ""
 
     mod_part = f"{modifiers}d{faces}{mod_description}" if mod_description else ""
     dice_part = f"{num_dice}d{faces}{dice_description} {mod_part} {_label(roll_type)}"
     if attribute:
         dice_part = f"{attribute} {dice_part}"
     parts = [char_name, dice_part] if char_name else [dice_part]
-    return redact(f"/roll {user} -> {', '.join(parts)}, SP {sp}")
+    return redact(f"/roll {user} -> {', '.join(parts)}, SP {sp} {success_description}")
 
 
 def format_attack_success(
@@ -188,9 +198,11 @@ def format_attack_success(
     num_dice: int,
     roll_type: str,
     sp: int,
+    dl: int | None = None,
 ) -> str:
     """e.g. "/attack haconn -> Play C, ดาบใหญ่, 5d6 ADV, SP 4" """
-    return redact(f"/attack {user} -> {char_name}, {weapon}, {num_dice}d6 {_label(roll_type)}, SP {sp}")
+    success_description = format_dl_success(sp, dl) if dl is not None else ""
+    return redact(f"/attack {user} -> {char_name}, {weapon}, {num_dice}d6 {_label(roll_type)}, SP {sp} {success_description}")
 
 def format_skill_success(
     user: str | None,
@@ -200,9 +212,11 @@ def format_skill_success(
     num_dice: int,
     roll_type: str,
     sp: int,
+    dl: int | None = None,
 ) -> str:
     """e.g. "/skill haconn -> Play C, ทักษะ, 5d6 ADV, SP 4" """
-    return redact(f"/skill {user} -> {char_name}, {skill}, {num_dice}d6 {_label(roll_type)}, SP {sp}")
+    success_description = format_dl_success(sp, dl) if dl is not None else ""
+    return redact(f"/skill {user} -> {char_name}, {skill}, {num_dice}d6 {_label(roll_type)}, SP {sp} {success_description}")
 
 
 def describe_exception(error: BaseException) -> str:
